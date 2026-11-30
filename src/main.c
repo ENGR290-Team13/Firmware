@@ -1,5 +1,6 @@
 #define F_CPU 16000000UL
 #include <avr/io.h>
+#include <avr/interrupt.h>
 #include <util/delay.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,21 @@
 #define UBRR_VALUE (F_CPU / (16UL * BAUD) - 1UL)
 #define SAMPLE_PERIOD_S 0.020f
 #define RAD_TO_DEG 57.2957795f
+#define PWM_TOP 2500
+
+typedef enum
+{
+    SEARCH,
+    ROTATE,
+    PUSH
+} craft_state;
+
+volatile struct
+{
+    uint8_t sample : 1;
+    uint8_t T1_ovf0 : 2;
+    uint8_t T1_ovf1 : 2;
+} flags;
 
 const uint16_t Servo_angle[256] = {
     //  +/-90 degrees
@@ -70,23 +86,91 @@ static void timer1_init(void)
 
     OCR1A = Servo_angle[127]; // initialize servo angle at middle/ 0 degrees
 }
-static void timer2_init(void)
+void int_init()
 {
-    // Timer2 Fast PWM on D3
-    TCCR2A = _BV(COM2A1) | _BV(WGM21) | _BV(WGM20);
-    TCCR2B = _BV(CS22);
+    EICRA |= (1 << ISC00);
 
-    OCR2A = 0;
+    EICRA |= (1 << ISC10);
+    EIMSK |= (1 << INT0) | (1 << INT1);
+}
+static volatile uint16_t time, delay_ms;
+
+ISR(TIMER1_CAPT_vect)
+{ // system tick: 50Hz, 20ms
+    time++;
+    delay_ms += 20;
+    flags.sample = 1; // starts IMU sampling
+    flags.T1_ovf0++;
+    flags.T1_ovf1++;
+}
+
+static volatile struct
+{
+    uint16_t pulse0;
+    uint16_t pulse1;
+    uint16_t t_start0;
+    uint16_t t_start1;
+    uint16_t t_end0;
+    uint16_t t_end1;
+    uint16_t finished; // added flag to be able to track when the ECHO pulse has completed
+    uint16_t finished2;
+} PULSE_data;
+
+ISR(INT0_vect)
+{ // timing capture for US sensor
+    if (PIND & (1 << PD2))
+    { // raising edge IRQ - start of pulse
+        flags.T1_ovf0 = 0;
+        PULSE_data.t_start0 = TCNT1; // There is no need to disable global interrupts as they are already disabled while and ISR is being executed.
+    }
+    if (!(PIND & (1 << PD2)))
+    { // falling edge IRQ - end of pulse
+        PULSE_data.t_end0 = TCNT1;
+        if (flags.T1_ovf0 == 1)
+            PULSE_data.pulse0 = PWM_TOP - PULSE_data.t_start0 + PULSE_data.t_end0; // one ovf
+        else if (flags.T1_ovf0 == 2)
+            PULSE_data.pulse0 = PWM_TOP - PULSE_data.t_start0 + PULSE_data.t_end0 + PWM_TOP; // two ovfs
+        else if (flags.T1_ovf0 == 0)
+            PULSE_data.pulse0 = PULSE_data.t_end0 - PULSE_data.t_start0; // no ovf
+        else
+            PULSE_data.pulse0 = 0xFFFF; // something went wrong
+
+        PULSE_data.finished = 1;
+    }
+}
+ISR(INT1_vect)
+{ // timing capture for US sensor
+    if (PIND & (1 << PD3))
+    { // raising edge IRQ - start of pulse
+        flags.T1_ovf0 = 0;
+        PULSE_data.t_start1 = TCNT1; // There is no need to disable global interrupts as they are already disabled while and ISR is being executed.
+    }
+    if (!(PIND & (1 << PD3)))
+    { // falling edge IRQ - end of pulse
+        PULSE_data.t_end0 = TCNT1;
+        if (flags.T1_ovf0 == 1)
+            PULSE_data.pulse1 = PWM_TOP - PULSE_data.t_start1 + PULSE_data.t_end1; // one ovf
+        else if (flags.T1_ovf0 == 2)
+            PULSE_data.pulse1 = PWM_TOP - PULSE_data.t_start1 + PULSE_data.t_end1 + PWM_TOP; // two ovfs
+        else if (flags.T1_ovf0 == 0)
+            PULSE_data.pulse1 = PULSE_data.t_end0 - PULSE_data.t_start1; // no ovf
+        else
+            PULSE_data.pulse1 = 0xFFFF; // something went wrong
+
+        PULSE_data.finished2 = 1;
+    }
 }
 
 static void pins_used_init(void)
 {
-    DDRB |= (1 << PB1); // Signal Pin used for Servo Motor
-    DDRB |= (1 << PB5); // L light
-    DDRB |= (1 << PB3); // D3's light
+    DDRB |= (1 << PB1);                 // Signal Pin used for Servo Motor
+    DDRD &= ~((1 << PD2) | (1 << PD3)); // echos
+    DDRB |= (1 << PB3) | (1 << PB5);    // trigs
 
-    PORTB &= ~(1 << PB5);
-    PORTB |= (1 << PB3);
+    DDRD |= (1 << PD6) | (1 << PD5);
+
+    PORTB &= ~((1 << PB3) | (1 << PB5)); // trig
+    PORTD &= ~((1 << PD6) | (1 << PD5)); // fans
 }
 
 int main(void)
@@ -94,9 +178,12 @@ int main(void)
 
     uart_init();
     timer1_init();
-    timer2_init();
     pins_used_init();
+
+    sei();
+
     _delay_ms(150);
+
     uart_text("\r\nENGR290 MPU6050 test\r\n");
     if (!mpu6050_init())
     {
@@ -108,7 +195,7 @@ int main(void)
     }
     uart_text("MPU6050 detected. Keep stationary during gyro calibration...\r\n");
 
-    int32_t sx = 0, sy = 0, sz = 0;
+    int32_t sz = 0;
     mpu6050_sample_t s;
     for (uint16_t i = 0; i < 200; ++i)
     {
@@ -120,139 +207,106 @@ int main(void)
                 _delay_ms(500);
             }
         }
-        sx += s.gx;
-        sy += s.gy;
         sz += s.gz;
         _delay_ms(10);
     }
-    float bias_x = (float)sx / 200.0f;
-    float bias_y = (float)sy / 200.0f;
+
     float bias_z = (float)sz / 200.0f;
-    float roll = 0.0f, pitch = 0.0f, yaw = 0.0f;
-    uint16_t Servo_Response = 0.0f;
-    uint8_t first = 1;
-    uint8_t count = 0;
-    uint8_t count_IMU = 0;
-    float position = 0.0f;
-    float velocity = 0.0f;
-    uart_text("Calibration done. Output every ~1.5 seconds.\r\n");
+    float yaw = 0.0f;
+    uart_text("Calibration done.");
+
+    float distanceSens0 = 0.0f;
+    float distanceSens1 = 0.0f;
+
+    craft_state state = SEARCH;
 
     while (1)
     {
-        if (!mpu6050_read(&s))
-        {
-            uart_text("ERROR: MPU6050 read failed.\r\n");
-            _delay_ms(100);
-            continue;
-        }
-        float ax = (float)s.ax / 8192.0f;
-        float ay = (float)s.ay / 8192.0f;
-        float az = (float)s.az / 8192.0f;
-        float gx = ((float)s.gx - bias_x) / 131.0f;
-        float gy = ((float)s.gy - bias_y) / 131.0f;
-        float gz = ((float)s.gz - bias_z) / 131.0f;
-        float acc_roll = atan2f(ay, az) * RAD_TO_DEG;
-        float acc_pitch = atan2f(-ax, sqrtf(ay * ay + az * az)) * RAD_TO_DEG;
-        if (first)
-        {
-            roll = acc_roll;
-            pitch = acc_pitch;
-            first = 0;
-        }
-        else
-        {
-            roll = 0.98f * (roll + gx * SAMPLE_PERIOD_S) + 0.02f * acc_roll;
-            pitch = 0.98f * (pitch + gy * SAMPLE_PERIOD_S) + 0.02f * acc_pitch;
-        }
-        yaw += gz * SAMPLE_PERIOD_S;
 
-        if (++count >= 75)
+        switch (state)
         {
-            count = 0;
-            uart_float("Roll: ", roll);
-            uart_float(" Pitch: ", pitch);
-            uart_float(" Yaw: ", yaw);
-            uart_text(" deg\r\n");
-            uart_float("Ax: ", ax);
-            uart_float(" Ay: ", ay);
-            uart_float(" Az: ", az);
-            uart_text(" g\r\n\r\n");
-        }
+        case SEARCH:
+            PULSE_data.finished = 0;
+            PULSE_data.finished2 = 0;
 
-        if (++count_IMU >= 50)
-        {
-            count_IMU = 0;
+            PORTD |= ((1 << PD6) | (1 << PD5)); // fans on
 
-            float dt = SAMPLE_PERIOD_S;
-            float acceleration = ax * 9.81f; 
+            PORTB |= (1 << PB3);
+            _delay_us(10);
+            PORTB &= ~(1 << PB3);
 
-            if (fabsf(ax) > 0.03f)
+            while (!PULSE_data.finished)
             {
-                position += velocity * dt + 0.5f * acceleration * dt * dt;
-
-                velocity += acceleration * dt;
-            }
-            else
-            {
-                
-                velocity = 0.0f;
+                _delay_us(10);
             }
 
-            uart_float("X Position: ", position);
-            uart_text(" m\r\n");
-        }
+            if (PULSE_data.finished)
+            {
+                distanceSens0 = (((float)PULSE_data.pulse0 * 4.0f) / 1000000.0f) * 34300.0f / 2.0f;
+            }
 
-        if (yaw <= (-85.0f) || yaw >= 85.0f)
-        {
             PORTB |= (1 << PB5);
-        }
-        else
-        {
+            _delay_us(10);
             PORTB &= ~(1 << PB5);
-        }
 
-        if (yaw < 0)
-        {
-            if (yaw > -80.0f)
+            while (!PULSE_data.finished2)
             {
-                Servo_Response = (uint16_t)((127.0f / 90.0f) * yaw + 127.0f);
+                _delay_us(10);
+            }
+
+            if (PULSE_data.finished2)
+            {
+                distanceSens1 = (((float)PULSE_data.pulse1 * 4.0f) / 1000000.0f) * 34300.0f / 2.0f;
+            }
+
+            if (fabsf(distanceSens0 - distanceSens1) > 5)
+            {
+                PORTD &= ~(1 << PD5);
+                yaw = 0.0f;
+                state = ROTATE;
+            }
+
+            break;
+        case ROTATE:
+
+            if (distanceSens0 < distanceSens1)
+            {
+                OCR1A = Servo_angle[0];
             }
             else
             {
-                Servo_Response = (uint16_t)((127.0f / 90.0f) * (-80.0f) + 127.0f);
+                OCR1A = Servo_angle[255];
             }
-        }
-        else if (yaw > 0)
-        {
-            if (yaw < 80.0f)
+            PORTD |= (1 << PD5);
+
+            while (fabsf(yaw) < 85)
             {
-                Servo_Response = (uint16_t)((128.0f / 90.0f) * yaw + 127.0f);
+                if (!mpu6050_read(&s))
+                {
+                    uart_text("ERROR: MPU6050 read failed.\r\n");
+                    _delay_ms(100);
+                    continue;
+                }
+
+                float gz = ((float)s.gz - bias_z) / 131.0f;
+                yaw += gz * SAMPLE_PERIOD_S;
+
+                _delay_ms(20);
             }
-            else
-            {
-                Servo_Response = (uint16_t)((128.0f / 90.0f) * 80.0f + 127.0f);
-            }
-        }
-        else
-        {
-            Servo_Response = 127;
-        }
 
-        if (ax > 1.11f || ax < -1.11f)
-        {
-            OCR2A = 0;
-        }
-        else if (ax < 0.11f || ax > -0.11f)
-        {
-            OCR2A = 255;
-        }
-        else
-        {
-            OCR2A = 255 - (uint8_t)(255.0f * (ax - 0.11f));
-        }
+            PORTD &= ~(1 << PD5);
+            OCR1A = Servo_angle[127];
+            state = PUSH;
+            break;
+        case PUSH:
 
-        OCR1A = Servo_angle[Servo_Response];
+            PORTD |= (1 << PD5);
+            _delay_ms(1000);
+            PORTD &= ~(1 << PD5);
 
-        _delay_ms(20);
+            yaw = 0.0f;
+
+            break;
+        }
     }
 }
