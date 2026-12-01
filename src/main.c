@@ -306,6 +306,8 @@ int main(void)
 
             yaw = 0.0f;
 
+            state = SEARCH;
+
             break;
         }
     }
