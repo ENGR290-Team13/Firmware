@@ -222,7 +222,6 @@ int main(void)
 
     while (1)
     {
-
         switch (state)
         {
         case SEARCH:
@@ -259,6 +258,9 @@ int main(void)
                 distanceSens1 = (((float)PULSE_data.pulse1 * 4.0f) / 1000000.0f) * 34300.0f / 2.0f;
             }
 
+            uart_float(distanceSens0);
+            uart_float(distanceSens1);
+
             if (fabsf(distanceSens0 - distanceSens1) > 5)
             {
                 PORTD &= ~(1 << PD5);
@@ -277,6 +279,7 @@ int main(void)
             {
                 OCR1A = Servo_angle[255];
             }
+
             PORTD |= (1 << PD5);
 
             while (fabsf(yaw) < 85)
