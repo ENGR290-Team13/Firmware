@@ -259,7 +259,7 @@ int main(void)
             }
 
             
-            if (fabsf(distanceSens0 - distanceSens1) > 5)
+            if (fabsf(distanceSens0 - distanceSens1) > 20)
             {
                 PORTD &= ~(1 << PD5);
                 yaw = 0.0f;
@@ -287,7 +287,7 @@ int main(void)
 
             PORTD |= (1 << PD5);
 
-            while (fabsf(yaw) < 85)
+            while (fabsf(yaw) < 110)
             {
                 if (!mpu6050_read(&s))
                 {
@@ -304,7 +304,7 @@ int main(void)
 
             PORTD &= ~(1 << PD5);
             OCR1A = 2 * Servo_angle[127];
-            state = PUSH;
+            state = SEARCH;
             break;
         case PUSH:
 
