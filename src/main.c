@@ -12,7 +12,7 @@
 #define UBRR_VALUE (F_CPU / (16UL * BAUD) - 1UL)
 #define SAMPLE_PERIOD_S 0.020f
 #define RAD_TO_DEG 57.2957795f
-#define PWM_TOP 2500
+#define PWM_TOP 5000
 
 typedef enum
 {
@@ -74,17 +74,15 @@ static void uart_float(const char *label, float value)
     dtostrf(value, 7, 2, buf);
     uart_text(buf);
 }
+#define PWM_TOP 5000   // 5000 ticks x 4 us = 20 ms
+
 static void timer1_init(void)
 {
-    TCCR1A = 0;
-    TCCR1B = 0;
-    TCCR1A |= (1 << COM1A1);
-    TCCR1B |= (1 << WGM13);
-    TCCR1B |= (1 << CS11) | (1 << CS10); // Prescaler = 64
-
-    ICR1 = 2500; // 50 Hz PWM
-
-    OCR1A = Servo_angle[127]; // initialize servo angle at middle/ 0 degrees
+    TCCR1A = (1 << COM1A1) | (1 << WGM11);                              // fast PWM, mode 14
+    TCCR1B = (1 << WGM13) | (1 << WGM12) | (1 << CS11) | (1 << CS10);   // prescaler 64
+    ICR1   = PWM_TOP - 1;                                               // 50 Hz
+    TIMSK1 |= (1 << ICIE1);                                             // 20 ms tick, counts overflows
+    OCR1A  = 2 * Servo_angle[127];                                      // servo centre
 }
 void int_init()
 {
@@ -178,12 +176,13 @@ int main(void)
 
     uart_init();
     timer1_init();
+    int_init();
     pins_used_init();
 
     sei();
 
     _delay_ms(150);
-
+    
     uart_text("\r\nENGR290 MPU6050 test\r\n");
     if (!mpu6050_init())
     {
@@ -194,7 +193,7 @@ int main(void)
         }
     }
     uart_text("MPU6050 detected. Keep stationary during gyro calibration...\r\n");
-
+    
     int32_t sz = 0;
     mpu6050_sample_t s;
     for (uint16_t i = 0; i < 200; ++i)
@@ -210,14 +209,15 @@ int main(void)
         sz += s.gz;
         _delay_ms(10);
     }
-
+    
     float bias_z = (float)sz / 200.0f;
+    
     float yaw = 0.0f;
     uart_text("Calibration done.");
 
     float distanceSens0 = 0.0f;
     float distanceSens1 = 0.0f;
-
+    
     craft_state state = SEARCH;
 
     while (1)
@@ -258,26 +258,31 @@ int main(void)
                 distanceSens1 = (((float)PULSE_data.pulse1 * 4.0f) / 1000000.0f) * 34300.0f / 2.0f;
             }
 
-            uart_float(distanceSens0);
-            uart_float(distanceSens1);
-
+            
             if (fabsf(distanceSens0 - distanceSens1) > 5)
             {
                 PORTD &= ~(1 << PD5);
                 yaw = 0.0f;
                 state = ROTATE;
             }
+            
 
+            uart_float("S0: ", distanceSens0);
+            uart_float("S1: ", distanceSens1);
+            uart_text(" cm\r\n");
+            _delay_ms(60);
+
+            
             break;
         case ROTATE:
 
             if (distanceSens0 < distanceSens1)
             {
-                OCR1A = Servo_angle[0];
+                OCR1A = 2 * Servo_angle[0];
             }
             else
             {
-                OCR1A = Servo_angle[255];
+                OCR1A = 2 * Servo_angle[255];
             }
 
             PORTD |= (1 << PD5);
@@ -298,7 +303,7 @@ int main(void)
             }
 
             PORTD &= ~(1 << PD5);
-            OCR1A = Servo_angle[127];
+            OCR1A = 2 * Servo_angle[127];
             state = PUSH;
             break;
         case PUSH:
