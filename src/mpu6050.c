@@ -23,6 +23,8 @@ uint8_t mpu6050_init(void)
     uint8_t who = 0;
     TWI_init();
     if (Read_Reg(MPU_ADDRESS, REG_WHO_AM_I, &who) || who != 0x68u) return 0;
+    if (Write_Reg(MPU_ADDRESS, REG_PWR_MGMT_1, 0x80u)) return 0; 
+    _delay_ms(100);
     if (Write_Reg(MPU_ADDRESS, REG_PWR_MGMT_1, 0x01u)) return 0;
     if (Write_Reg(MPU_ADDRESS, REG_CONFIG, 0x03u)) return 0;
     if (Write_Reg(MPU_ADDRESS, REG_SMPLRT_DIV, 0x09u)) return 0; 

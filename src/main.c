@@ -74,15 +74,15 @@ static void uart_float(const char *label, float value)
     dtostrf(value, 7, 2, buf);
     uart_text(buf);
 }
-#define PWM_TOP 5000   // 5000 ticks x 4 us = 20 ms
 
-static void timer1_init(void)
+
+static void timer1_init(void) //fast pwm mode 14 for 50hz 
 {
-    TCCR1A = (1 << COM1A1) | (1 << WGM11);                              // fast PWM, mode 14
-    TCCR1B = (1 << WGM13) | (1 << WGM12) | (1 << CS11) | (1 << CS10);   // prescaler 64
-    ICR1   = PWM_TOP - 1;                                               // 50 Hz
-    TIMSK1 |= (1 << ICIE1);                                             // 20 ms tick, counts overflows
-    OCR1A  = 2 * Servo_angle[127];                                      // servo centre
+    TCCR1A = (1 << COM1A1) | (1 << WGM11);                              
+    TCCR1B = (1 << WGM13) | (1 << WGM12) | (1 << CS11) | (1 << CS10);   
+    ICR1   = PWM_TOP - 1;                                               
+    TIMSK1 |= (1 << ICIE1);                                             
+    OCR1A  = 2 * Servo_angle[127];                                      
 }
 void int_init()
 {
@@ -97,7 +97,6 @@ ISR(TIMER1_CAPT_vect)
 { // system tick: 50Hz, 20ms
     time++;
     delay_ms += 20;
-    flags.sample = 1; // starts IMU sampling
     flags.T1_ovf0++;
     flags.T1_ovf1++;
 }
@@ -151,7 +150,7 @@ ISR(INT1_vect)
         else if (flags.T1_ovf0 == 2)
             PULSE_data.pulse1 = PWM_TOP - PULSE_data.t_start1 + PULSE_data.t_end1 + PWM_TOP; // two ovfs
         else if (flags.T1_ovf0 == 0)
-            PULSE_data.pulse1 = PULSE_data.t_end0 - PULSE_data.t_start1; // no ovf
+            PULSE_data.pulse1 = PULSE_data.t_end1 - PULSE_data.t_start1; // no ovf
         else
             PULSE_data.pulse1 = 0xFFFF; // something went wrong
 
