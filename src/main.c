@@ -298,6 +298,8 @@ int main(void)
             uint8_t valid = distanceSens0 > 10.0f && distanceSens0 < 400.0f &&
                 distanceSens1 > 10.0f && distanceSens1 < 400.0f;
 
+            
+
             if (valid && fabsf(distanceSens0 - distanceSens1) > 30.0f)
             {
                 OCR0B = 0;                       // thrust off
