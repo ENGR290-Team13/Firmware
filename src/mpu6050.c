@@ -1,5 +1,6 @@
 #include "mpu6050.h"
 #include "TWI_290.h"
+#include <util/delay.h>
 
 #define MPU_ADDRESS       0x68u 
 #define REG_SMPLRT_DIV    0x19u
@@ -28,7 +29,7 @@ uint8_t mpu6050_init(void)
     if (Write_Reg(MPU_ADDRESS, REG_PWR_MGMT_1, 0x01u)) return 0;
     if (Write_Reg(MPU_ADDRESS, REG_CONFIG, 0x03u)) return 0;
     if (Write_Reg(MPU_ADDRESS, REG_SMPLRT_DIV, 0x09u)) return 0; 
-    return mpu6050_set_ranges(0, 0);
+    return mpu6050_set_ranges(1, 0);
 }
 
 uint8_t mpu6050_read(mpu6050_sample_t *s)

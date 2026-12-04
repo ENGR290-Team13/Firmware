@@ -75,6 +75,14 @@ static void uart_float(const char *label, float value)
     uart_text(buf);
 }
 
+void timer0_init () { 
+// ======= PWM2 and D4 control (8-bit timer0) ===================
+  TCCR0A|=(1<<COM0A1)|(1<<COM0B1); //Clear on Compare Match when up-counting. Set on Compare Match when down-counting.  
+  TCCR0A|=(1<<WGM00);  //PWM, Phase Correct            
+  OCR0A=0; 
+  OCR0B=0; 
+  TCCR0B|=((1<<CS01)|(1<<CS00)); 
+}
 
 static void timer1_init(void) //fast pwm mode 14 for 50hz 
 {
@@ -82,7 +90,7 @@ static void timer1_init(void) //fast pwm mode 14 for 50hz
     TCCR1B = (1 << WGM13) | (1 << WGM12) | (1 << CS11) | (1 << CS10);   
     ICR1   = PWM_TOP - 1;                                               
     TIMSK1 |= (1 << ICIE1);                                             
-    OCR1A  = 2 * Servo_angle[127];                                      
+    OCR1A  = 2 * Servo_angle[150];                                      
 }
 void int_init()
 {
@@ -136,23 +144,23 @@ ISR(INT0_vect)
     }
 }
 ISR(INT1_vect)
-{ // timing capture for US sensor
+{ // timing capture for US sensor 1
     if (PIND & (1 << PD3))
-    { // raising edge IRQ - start of pulse
-        flags.T1_ovf0 = 0;
-        PULSE_data.t_start1 = TCNT1; // There is no need to disable global interrupts as they are already disabled while and ISR is being executed.
+    { // rising edge - start of pulse
+        flags.T1_ovf1 = 0;
+        PULSE_data.t_start1 = TCNT1;
     }
     if (!(PIND & (1 << PD3)))
-    { // falling edge IRQ - end of pulse
-        PULSE_data.t_end0 = TCNT1;
-        if (flags.T1_ovf0 == 1)
-            PULSE_data.pulse1 = PWM_TOP - PULSE_data.t_start1 + PULSE_data.t_end1; // one ovf
-        else if (flags.T1_ovf0 == 2)
-            PULSE_data.pulse1 = PWM_TOP - PULSE_data.t_start1 + PULSE_data.t_end1 + PWM_TOP; // two ovfs
-        else if (flags.T1_ovf0 == 0)
-            PULSE_data.pulse1 = PULSE_data.t_end1 - PULSE_data.t_start1; // no ovf
+    { // falling edge - end of pulse
+        PULSE_data.t_end1 = TCNT1;
+        if (flags.T1_ovf1 == 1)
+            PULSE_data.pulse1 = PWM_TOP - PULSE_data.t_start1 + PULSE_data.t_end1;
+        else if (flags.T1_ovf1 == 2)
+            PULSE_data.pulse1 = PWM_TOP - PULSE_data.t_start1 + PULSE_data.t_end1 + PWM_TOP;
+        else if (flags.T1_ovf1 == 0)
+            PULSE_data.pulse1 = PULSE_data.t_end1 - PULSE_data.t_start1;
         else
-            PULSE_data.pulse1 = 0xFFFF; // something went wrong
+            PULSE_data.pulse1 = 0xFFFF;
 
         PULSE_data.finished2 = 1;
     }
@@ -167,7 +175,7 @@ static void pins_used_init(void)
     DDRD |= (1 << PD6) | (1 << PD5);
 
     PORTB &= ~((1 << PB3) | (1 << PB5)); // trig
-    PORTD &= ~((1 << PD6) | (1 << PD5)); // fans
+    //PORTD &= ~((1 << PD6) | (1 << PD5)); // fans
 }
 
 int main(void)
@@ -175,6 +183,7 @@ int main(void)
 
     uart_init();
     timer1_init();
+    timer0_init();
     int_init();
     pins_used_init();
 
@@ -216,6 +225,8 @@ int main(void)
 
     float distanceSens0 = 0.0f;
     float distanceSens1 = 0.0f;
+    uint8_t correct_count = 0;
+    uint16_t Servo_Response = 0;
     
     craft_state state = SEARCH;
 
@@ -224,10 +235,14 @@ int main(void)
         switch (state)
         {
         case SEARCH:
+
             PULSE_data.finished = 0;
             PULSE_data.finished2 = 0;
 
-            PORTD |= ((1 << PD6) | (1 << PD5)); // fans on
+            //PORTD |= (1 << PD6) | (1<<PD5); // fans on
+
+            OCR0B = 220;
+            OCR0A = 255;
 
             PORTB |= (1 << PB3);
             _delay_us(10);
@@ -241,6 +256,20 @@ int main(void)
             if (PULSE_data.finished)
             {
                 distanceSens0 = (((float)PULSE_data.pulse0 * 4.0f) / 1000000.0f) * 34300.0f / 2.0f;
+            }
+
+            for(int i = 0; i < 3; i++){
+            if (!mpu6050_read(&s))
+                {
+                    uart_text("ERROR: MPU6050 read failed.\r\n");
+                    _delay_ms(100);
+                    continue;
+                }
+
+                float gz = ((float)s.gz - bias_z) / 65.5f;
+                yaw += gz * SAMPLE_PERIOD_S;
+
+                _delay_ms(20);
             }
 
             PORTB |= (1 << PB5);
@@ -257,20 +286,43 @@ int main(void)
                 distanceSens1 = (((float)PULSE_data.pulse1 * 4.0f) / 1000000.0f) * 34300.0f / 2.0f;
             }
 
-            
-            if (fabsf(distanceSens0 - distanceSens1) > 20)
+            float r = 150.0f;                       
+            if (fabsf(yaw) > 5.0f)
+            r = 150.0f + (127.0f / 90.0f) * yaw;
+            if (r < 0.0f)   r = 0.0f;
+            if (r > 255.0f) r = 255.0f;
+            Servo_Response = (uint16_t)r;
+    
+            OCR1A = 2 * Servo_angle[Servo_Response];
+
+            uint8_t valid = distanceSens0 > 10.0f && distanceSens0 < 400.0f &&
+                distanceSens1 > 10.0f && distanceSens1 < 400.0f;
+
+            if (valid && fabsf(distanceSens0 - distanceSens1) > 30.0f)
             {
-                PORTD &= ~(1 << PD5);
+                OCR0B = 0;                       // thrust off
+                OCR0A = 0;                       // lift off -> skirt drags, spin stops
+                OCR1A = 2 * Servo_angle[150];
                 yaw = 0.0f;
+                _delay_ms(300);
                 state = ROTATE;
             }
-            
 
-            uart_float("S0: ", distanceSens0);
-            uart_float("S1: ", distanceSens1);
-            uart_text(" cm\r\n");
-            _delay_ms(60);
+            uart_text("\r\n");
 
+            for(int i = 0; i < 3; i++){
+            if (!mpu6050_read(&s))
+                {
+                    uart_text("ERROR: MPU6050 read failed.\r\n");
+                    _delay_ms(100);
+                    continue;
+                }
+
+                float gz = ((float)s.gz - bias_z) / 65.5f;
+                yaw += gz * SAMPLE_PERIOD_S;
+
+                _delay_ms(20);
+            }
             
             break;
         case ROTATE:
@@ -284,9 +336,10 @@ int main(void)
                 OCR1A = 2 * Servo_angle[255];
             }
 
-            PORTD |= (1 << PD5);
+            OCR0A = 255;
+            OCR0B = 255;
 
-            while (fabsf(yaw) < 110)
+            while (fabsf(yaw) < 95)
             {
                 if (!mpu6050_read(&s))
                 {
@@ -295,27 +348,18 @@ int main(void)
                     continue;
                 }
 
-                float gz = ((float)s.gz - bias_z) / 131.0f;
+                float gz = ((float)s.gz - bias_z) / 65.5f;
                 yaw += gz * SAMPLE_PERIOD_S;
 
                 _delay_ms(20);
             }
 
-            PORTD &= ~(1 << PD5);
-            OCR1A = 2 * Servo_angle[127];
+            OCR1A = 2 * Servo_angle[150];   // rudder straight
+            OCR0B = 200;                    // cruise thrust (same as SEARCH)
+            yaw = 0.0f;                     // new heading = straight
             state = SEARCH;
             break;
-        case PUSH:
-
-            PORTD |= (1 << PD5);
-            _delay_ms(1000);
-            PORTD &= ~(1 << PD5);
-
-            yaw = 0.0f;
-
-            state = SEARCH;
-
-            break;
+        
         }
     }
 }
