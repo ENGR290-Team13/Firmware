@@ -21,12 +21,12 @@
 #define COOLDOWN_TICKS  100        // x 20 ms = 2 s of ignoring openings after a turn
 
 #define LIFT_ON         255
-#define CRUISE_THRUST   220
-#define ROTATE_THRUST   255
+#define CRUISE_THRUST   200
+#define ROTATE_THRUST   220
 
 #define SERVO_CENTER_OCR  416.0f   // = 2 * Servo_angle[150], your "straight"
-#define SERVO_MIN_OCR     170.0f   // = 2 * Servo_angle[0]
-#define SERVO_MAX_OCR     580.0f   // = 2 * Servo_angle[255]
+#define SERVO_MIN_OCR     155.0f   // = 2 * Servo_angle[0]
+#define SERVO_MAX_OCR     550.0f   // = 2 * Servo_angle[255]
 
 // stabilizing (PD heading hold + wall centering)
 #define KP_YAW          5.0f   // rudder per degree of heading error (strong)
@@ -212,7 +212,7 @@ static uint8_t opening_now(float d0, float d1, uint8_t *cd_active, uint16_t cd_s
     if (!in_cd) *cd_active = 0;
 
     uint8_t valid = d0 > 10.0f && d0 < 400.0f && d1 > 10.0f && d1 < 400.0f;
-    return !in_cd && valid && fabsf(d0 - d1) > 30.0f;
+    return !in_cd && valid && fabsf(d0 - d1) > 38.0f;
 }
 
 // cut fans immediately, centre rudder, let the craft stop
@@ -338,7 +338,7 @@ int main(void)
                 yaw = 0.0f;
                 gz_rate = 0.0f;
                 state = ROTATE;
-                state = PUSH;
+                //state = PUSH;
                 break;
             }
 
@@ -388,7 +388,7 @@ int main(void)
             {
                 uint16_t t0, elapsed;
                 ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { t0 = time; }
-                while (fabsf(yaw) < 95.0f)
+                while (fabsf(yaw) < 85.0f)
                 {
                     gyro_update(&s, bias_z, &gz_rate, &yaw);
                     _delay_ms(20);
