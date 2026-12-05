@@ -13,13 +13,12 @@
 #define SAMPLE_PERIOD_S 0.020f
 #define RAD_TO_DEG 57.2957795f
 #define PWM_TOP 5000
+#define ADC_sample_max 4
 
-typedef enum
-{
-    SEARCH,
-    ROTATE,
-    PUSH
-} craft_state;
+#define FRONT_CLEAR_CM  40.0f   // IR farther than this = path ahead is open, go straight
+#define SIDE_MARGIN_CM  10.0f   // one side must be this much more open to turn toward it
+#define CONFIRM_COUNT   2       // readings in a row needed before changing direction
+
 
 volatile struct
 {
@@ -27,6 +26,19 @@ volatile struct
     uint8_t T1_ovf0 : 2;
     uint8_t T1_ovf1 : 2;
 } flags;
+
+static volatile struct
+{
+    uint8_t ADC0;
+    uint8_t ADC1;
+    uint8_t ADC2;
+    uint8_t ADC3;
+    uint8_t ADC6;
+    uint8_t ADC7;
+} ADC_data;
+
+static volatile uint16_t time, delay_ms, ADC_acc, ADC_sample;
+
 
 const uint16_t Servo_angle[256] = {
     //  +/-90 degrees
@@ -166,6 +178,91 @@ ISR(INT1_vect)
     }
 }
 
+void adc_init(uint8_t channel, uint8_t en_IRQ)
+{
+    // ADC init
+    ADMUX = ((1 << ADLAR) | (channel & 0x0F) ); // "left-aligned" result for easy 8-bit reading.
+                                                              // AVcc as Aref |(1<<REFS0)
+                                                              // Sets ADC to the specified channel. Can be changed later.
+    ADCSRA = (1 << ADEN);
+    if (en_IRQ)
+        ADCSRA |= (1 << ADIE);                            // enable ADC Complete Interrupt. NOTE: the ISR MUST be defined!!!
+    ADCSRA |= (1 << ADPS0) | (1 << ADPS1) | (1 << ADPS2); // ADC clock prescaler
+    ADCSRA |= (1 << ADATE);                               // Continuosly running mode
+    ADCSRA |= (1 << ADSC);                                // Start ADC
+}
+
+ISR(ADC_vect)
+{ // the ADC runs on interrupt and populates ADC_data structure.
+    // You can use the ADC readings in the structure.
+    //  PORTB^=(1<<PB3); // to check ISR timing
+    if (ADC_sample == 0)
+    {                // scraping the first reading after the channel was changed
+        ADC_acc = 0; // reset the accumulator
+        ADC_sample++;
+        return;
+    }
+    if (ADC_sample <= ADC_sample_max)
+    { // averaging filter: accumulating readings
+        ADC_acc += ADCH;
+        ADC_sample++;
+        return;
+    }
+    if (ADC_sample > ADC_sample_max)
+    {
+        ADC_sample = 0;
+        ADC_acc = (ADC_acc / ADC_sample_max); // averaging filter: dividing accumulated readings by the number of readings
+        switch (ADMUX & 7)
+        { // checking, which ADC channel was read. NOTE: the ADC multiplexer register is used - no need for a variable to keep track.
+        case 0:
+        {                                  // channel 0
+            ADMUX = (ADMUX & 0xF0) | 0x01; // switching to the next channel
+            // If your next sensor uses different Aref, you can change it here.
+            //		ADMUX=...?
+            ADC_data.ADC0 = (uint8_t)(ADC_acc); // storing the filtered reading in ADC_data.
+            return;
+        }
+        case 1:
+        {
+            ADMUX = (ADMUX & 0xF0) | 0x02;
+            ADC_data.ADC1 = (uint8_t)(ADC_acc);
+            return;
+        }
+        case 2:
+        {
+            ADMUX = (ADMUX & 0xF0) | 0x03;
+            ADC_data.ADC2 = (uint8_t)(ADC_acc);
+            return;
+        }
+        case 3:
+        {
+            ADMUX = (ADMUX & 0xF0) | 0x06;
+            ADC_data.ADC3 = (uint8_t)(ADC_acc);
+            return;
+        }
+
+        case 6:
+        {
+            ADMUX = (ADMUX & 0xF0) | 0x07;
+            ADC_data.ADC6 = (uint8_t)(ADC_acc);
+            return;
+        }
+
+        case 7:
+        {
+            ADMUX = (ADMUX & 0xF0) | 0x00;
+            ADC_data.ADC7 = (uint8_t)(ADC_acc);
+            return;
+        }
+        default:
+        { // if something goes wrong - switching to Channel 0
+            ADMUX = (ADMUX & 0xF0) | 0x00;
+        }
+        }
+    }
+}
+
+
 static void pins_used_init(void)
 {
     DDRB |= (1 << PB1);                 // Signal Pin used for Servo Motor
@@ -184,6 +281,7 @@ int main(void)
     uart_init();
     timer1_init();
     timer0_init();
+    adc_init(0, 1);
     int_init();
     pins_used_init();
 
@@ -227,21 +325,21 @@ int main(void)
     float distanceSens1 = 0.0f;
     uint8_t correct_count = 0;
     uint16_t Servo_Response = 0;
+    uint8_t current = 2;        // 0 = toward sensor 0, 1 = toward sensor 1, 2 = straight
+    uint8_t pending = 2;
+    uint8_t pending_count = 0;
     
-    craft_state state = SEARCH;
 
     while (1)
     {
-        switch (state)
-        {
-        case SEARCH:
-
+            //OCR1A = 2 * Servo_angle[150];
+        
             PULSE_data.finished = 0;
             PULSE_data.finished2 = 0;
 
             //PORTD |= (1 << PD6) | (1<<PD5); // fans on
 
-            OCR0B = 220;
+            OCR0B = 225;
             OCR0A = 255;
 
             PORTB |= (1 << PB3);
@@ -286,82 +384,53 @@ int main(void)
                 distanceSens1 = (((float)PULSE_data.pulse1 * 4.0f) / 1000000.0f) * 34300.0f / 2.0f;
             }
 
-            float r = 150.0f;                       
-            if (fabsf(yaw) > 5.0f)
-            r = 150.0f + (127.0f / 90.0f) * yaw;
-            if (r < 0.0f)   r = 0.0f;
-            if (r > 255.0f) r = 255.0f;
-            Servo_Response = (uint16_t)r;
-    
-            OCR1A = 2 * Servo_angle[Servo_Response];
-
-            uint8_t valid = distanceSens0 > 10.0f && distanceSens0 < 400.0f &&
-                distanceSens1 > 10.0f && distanceSens1 < 400.0f;
-
-            
-
-            if (valid && fabsf(distanceSens0 - distanceSens1) > 30.0f)
-            {
-                OCR0B = 0;                       // thrust off
-                OCR0A = 0;                       // lift off -> skirt drags, spin stops
-                OCR1A = 2 * Servo_angle[150];
-                yaw = 0.0f;
-                _delay_ms(300);
-                state = ROTATE;
-            }
-
-            uart_text("\r\n");
-
-            for(int i = 0; i < 3; i++){
-            if (!mpu6050_read(&s))
-                {
-                    uart_text("ERROR: MPU6050 read failed.\r\n");
-                    _delay_ms(100);
-                    continue;
-                }
-
-                float gz = ((float)s.gz - bias_z) / 65.5f;
-                yaw += gz * SAMPLE_PERIOD_S;
-
-                _delay_ms(20);
-            }
-            
-            break;
-        case ROTATE:
-
-            if (distanceSens0 < distanceSens1)
-            {
-                OCR1A = 2 * Servo_angle[0];
-            }
+            float Vout = ADC_data.ADC6 * 3.09 / 256.0f;
+            float distance_IR;
+            if (Vout < 0.35f)
+                distance_IR = 80.0f;                          
             else
-            {
-                OCR1A = 2 * Servo_angle[255];
-            }
+                distance_IR = 29.988f * powf(Vout, -1.173f);
+            if (distance_IR > 80.0f) distance_IR = 80.0f;
+            if (distance_IR < 10.0f) distance_IR = 10.0f;
 
-            OCR0A = 255;
-            OCR0B = 255;
+            float d0 = distanceSens0 > 80.0f ? 80.0f : distanceSens0;
+            float d1 = distanceSens1 > 80.0f ? 80.0f : distanceSens1;
+            uint8_t valid = distanceSens0 > 2.0f && distanceSens1 > 2.0f;   // skip bad echoes
 
-            while (fabsf(yaw) < 95)
+            if (valid)
             {
-                if (!mpu6050_read(&s))
+                uint8_t want;
+                if (distance_IR >= FRONT_CLEAR_CM)  want = 2;        // front open: straight
+                else if (d0 > d1 + SIDE_MARGIN_CM)  want = 0;        // sensor 0 side clearly more open
+                else if (d1 > d0 + SIDE_MARGIN_CM)  want = 1;        // sensor 1 side clearly more open
+                else                                want = current;  // too close to call: keep going
+
+                // only change direction after CONFIRM_COUNT readings agree
+                if (want == current)
+                    pending_count = 0;
+                else if (want == pending)
                 {
-                    uart_text("ERROR: MPU6050 read failed.\r\n");
-                    _delay_ms(100);
-                    continue;
+                    if (++pending_count >= CONFIRM_COUNT) { current = want; pending_count = 0; }
+                }
+                else
+                {
+                    pending = want;
+                    pending_count = 1;
                 }
 
-                float gz = ((float)s.gz - bias_z) / 65.5f;
-                yaw += gz * SAMPLE_PERIOD_S;
-
-                _delay_ms(20);
+                switch (current)
+                {
+                    case 0: Servo_Response = 230; break;
+                    case 1: Servo_Response = 70;  break;
+                    case 2: Servo_Response = 150; break;
+                }
+                OCR1A = 2 * Servo_angle[Servo_Response];
             }
-
-            OCR1A = 2 * Servo_angle[150];   // rudder straight
-            OCR0B = 200;                    // cruise thrust (same as SEARCH)
-            yaw = 0.0f;                     // new heading = straight
-            state = SEARCH;
-            break;
-        
+                
+                
+            
+                    
         }
     }
-}
+
+
