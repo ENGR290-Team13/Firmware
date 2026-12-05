@@ -22,10 +22,10 @@
 
 #define LIFT_ON         255
 #define CRUISE_THRUST   200
-#define ROTATE_THRUST   220
+#define ROTATE_THRUST   255
 
 #define SERVO_CENTER_OCR  416.0f   // = 2 * Servo_angle[150], your "straight"
-#define SERVO_MIN_OCR     155.0f   // = 2 * Servo_angle[0]
+#define SERVO_MIN_OCR     270.0f   // = 2 * Servo_angle[0]
 #define SERVO_MAX_OCR     550.0f   // = 2 * Servo_angle[255]
 
 // stabilizing (PD heading hold + wall centering)
@@ -38,7 +38,7 @@
 #define WALL_STEER_MAX  70.0f  // max push-off rudder
 
 #define PUSH_THRUST     255
-#define PUSH_STEPS      50     // x 20 ms = 1 s push after each turn
+#define PUSH_STEPS      25     // x 20 ms = 1 s push after each turn
 
 typedef enum
 {
@@ -212,7 +212,7 @@ static uint8_t opening_now(float d0, float d1, uint8_t *cd_active, uint16_t cd_s
     if (!in_cd) *cd_active = 0;
 
     uint8_t valid = d0 > 10.0f && d0 < 400.0f && d1 > 10.0f && d1 < 400.0f;
-    return !in_cd && valid && fabsf(d0 - d1) > 38.0f;
+    return !in_cd && valid && fabsf(d0 - d1) > 30.0f;
 }
 
 // cut fans immediately, centre rudder, let the craft stop
@@ -380,15 +380,14 @@ int main(void)
             break;
 
         case ROTATE:
-            OCR1A = (distanceSens0 < distanceSens1) ? (uint16_t)SERVO_MIN_OCR
-                                                    : (uint16_t)SERVO_MAX_OCR;
+            OCR1A = (distanceSens0 < distanceSens1) ? (uint16_t)SERVO_MIN_OCR: (uint16_t)SERVO_MAX_OCR;
             OCR0A = LIFT_ON;
             OCR0B = ROTATE_THRUST;
 
             {
                 uint16_t t0, elapsed;
                 ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { t0 = time; }
-                while (fabsf(yaw) < 85.0f)
+                while (fabsf(yaw) < 50.0f)
                 {
                     gyro_update(&s, bias_z, &gz_rate, &yaw);
                     _delay_ms(20);
@@ -398,12 +397,13 @@ int main(void)
             }
 
             OCR1A = (uint16_t)SERVO_CENTER_OCR;   // rudder straight
-            _delay_ms(250);                       // let the leftover spin die out
             yaw = 0.0f;                           // new heading = straight
-            gz_rate = 0.0f;                       // no stale turn rate into the stabilizer
+            gz_rate = 0.0f;  // no stale turn rate into the stabilizer
+            _delay_ms(200);
             state = PUSH;
             break;
 
+            
         case PUSH:
             // drive out of the corner into the opening, holding the new heading
             OCR0A = LIFT_ON;
@@ -417,12 +417,14 @@ int main(void)
                 OCR1A = (uint16_t)ocr;
                 _delay_ms(20);
             }
-            OCR0B = CRUISE_THRUST;
+            OCR0B = CRUISE_THRUST;  
 
             ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { cooldown_start = time; }
             cooldown_active = 1;                  // ignore openings for a bit after the push
             state = SEARCH;
             break;
+            
+           
         }
     }
 }
