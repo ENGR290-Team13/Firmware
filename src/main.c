@@ -362,7 +362,7 @@ int main(void)
                 yaw = 0.0f;
                 gz_rate = 0.0f;
                 state = ROTATE;
-                state = PUSH;
+                //state = PUSH;
                 break;
             }
 
