@@ -348,16 +348,6 @@ int main(void)
             }
             distanceSens0 = PULSE_data.pulse0 * CM_PER_TICK;
 
-            if (opening_now(distanceSens0, distanceSens1, &cooldown_active, cooldown_start))
-            {
-                start_turn();
-                yaw = 0.0f;
-                gz_rate = 0.0f;
-                state = ROTATE;
-                // state = PUSH;
-                break;
-            }
-
             // 2 gyro reads (~40 ms): heading update + time for echo 0 to die out
             for (uint8_t i = 0; i < 2; i++)
             {
