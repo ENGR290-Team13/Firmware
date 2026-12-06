@@ -10,35 +10,34 @@
 #include "mpu6050.h"
 
 // ---------------- settings ----------------
-#define BAUD            115200UL
-#define UBRR_VALUE      (F_CPU / (8UL * BAUD) - 1UL)   // = 16 with double-speed mode
+#define BAUD 115200UL
+#define UBRR_VALUE (F_CPU / (8UL * BAUD) - 1UL) // = 16 with double-speed mode
 #define SAMPLE_PERIOD_S 0.020f
-#define PWM_TOP         5000
-#define CM_PER_TICK     0.0686f    // 4 us * 34300 cm/s / 2
-#define SENSOR_COS      1.0f       // sensors not tilted. 0.9397 for 20 deg, 0.8660 for 30 deg
-#define GYRO_LSB        65.5f      // 65.5 = +/-500 dps. Use 131.0 if mpu6050_init sets +/-250 dps
+#define PWM_TOP 5000
+#define CM_PER_TICK 0.0686f // 4 us * 34300 cm/s / 2
+#define GYRO_LSB 65.5f
 
-#define COOLDOWN_TICKS  100        // x 20 ms = 2 s of ignoring openings after a turn
+#define COOLDOWN_TICKS 100 // x 20 ms = 2 s of ignoring openings after a turn
 
-#define LIFT_ON         255
-#define CRUISE_THRUST   200
-#define ROTATE_THRUST   255
+#define LIFT_ON 255
+#define CRUISE_THRUST 200
+#define ROTATE_THRUST 255
 
-#define SERVO_CENTER_OCR  416.0f   // = 2 * Servo_angle[150], your "straight"
-#define SERVO_MIN_OCR     270.0f   // = 2 * Servo_angle[0]
-#define SERVO_MAX_OCR     550.0f   // = 2 * Servo_angle[255]
+#define SERVO_CENTER_OCR 416.0f // = 2 * Servo_angle[150], your "straight"
+#define SERVO_MIN_OCR 270.0f    // = 2 * Servo_angle[0]
+#define SERVO_MAX_OCR 550.0f    // = 2 * Servo_angle[255]
 
 // stabilizing (PD heading hold + wall centering)
-#define KP_YAW          5.0f   // rudder per degree of heading error (strong)
-#define KD_YAW          0.25f  // damping: stops overshoot after a push-off
-#define KW_WALL         2.0f   // rudder per cm of left/right imbalance
-#define WALL_VIEW_CM    60.0f  // only centre when both walls are closer than this
-#define WALL_MIN_CM     15.0f  // start pushing off closer than this
-#define WALL_K          5.0f   // push-off rudder per cm inside WALL_MIN_CM
-#define WALL_STEER_MAX  70.0f  // max push-off rudder
+#define KP_YAW 5.0f          // rudder per degree of heading error (strong)
+#define KD_YAW 0.25f         // damping: stops overshoot after a push-off
+#define KW_WALL 2.0f         // rudder per cm of left/right imbalance
+#define WALL_VIEW_CM 60.0f   // only centre when both walls are closer than this
+#define WALL_MIN_CM 15.0f    // start pushing off closer than this
+#define WALL_K 5.0f          // push-off rudder per cm inside WALL_MIN_CM
+#define WALL_STEER_MAX 70.0f // max push-off rudder
 
-#define PUSH_THRUST     255
-#define PUSH_STEPS      25     // x 20 ms = 1 s push after each turn
+#define PUSH_THRUST 255
+#define PUSH_STEPS 25 // x 20 ms = 1 s push after each turn
 
 typedef enum
 {
@@ -76,7 +75,7 @@ const uint16_t Servo_angle[256] = {
 // ---------------- UART ----------------
 static void uart_init(void)
 {
-    UCSR0A = (1u << U2X0);                        // double speed: 115200 is only ~2 % off
+    UCSR0A = (1u << U2X0); // double speed: 115200 is only ~2 % off
     UBRR0H = (uint8_t)(UBRR_VALUE >> 8);
     UBRR0L = (uint8_t)UBRR_VALUE;
     UCSR0B = (1u << TXEN0);
@@ -84,7 +83,9 @@ static void uart_init(void)
 }
 static void uart_char(char c)
 {
-    while (!(UCSR0A & (1u << UDRE0))) { }
+    while (!(UCSR0A & (1u << UDRE0)))
+    {
+    }
     UDR0 = (uint8_t)c;
 }
 static void uart_text(const char *text)
@@ -101,34 +102,34 @@ static void uart_float(const char *label, float value)
 }
 
 // ---------------- timers ----------------
-static void timer0_init(void)   // fan PWM: PD6 = OC0A = lift, PD5 = OC0B = thrust
+static void timer0_init(void) // fan PWM: PD6 = OC0A = lift, PD5 = OC0B = thrust
 {
-    TCCR0A = (1 << COM0A1) | (1 << COM0B1) | (1 << WGM00);   // phase-correct PWM, non-inverting
+    TCCR0A = (1 << COM0A1) | (1 << COM0B1) | (1 << WGM00); // phase-correct PWM, non-inverting
     OCR0A = 0;
     OCR0B = 0;
-    TCCR0B = (1 << CS01) | (1 << CS00);                       // prescaler 64
+    TCCR0B = (1 << CS01) | (1 << CS00); // prescaler 64
 }
 
-static void timer1_init(void)   // fast PWM mode 14, 50 Hz, 4 us per tick
+static void timer1_init(void) // fast PWM mode 14, 50 Hz, 4 us per tick
 {
     TCCR1A = (1 << COM1A1) | (1 << WGM11);
     TCCR1B = (1 << WGM13) | (1 << WGM12) | (1 << CS11) | (1 << CS10);
-    ICR1   = PWM_TOP - 1;
+    ICR1 = PWM_TOP - 1;
     TIMSK1 |= (1 << ICIE1);
-    OCR1A  = (uint16_t)SERVO_CENTER_OCR;
+    OCR1A = (uint16_t)SERVO_CENTER_OCR;
 }
 
 static void int_init(void)
 {
-    EICRA |= (1 << ISC00);   // INT0: any edge
-    EICRA |= (1 << ISC10);   // INT1: any edge
+    EICRA |= (1 << ISC00); // INT0: any edge
+    EICRA |= (1 << ISC10); // INT1: any edge
     EIMSK |= (1 << INT0) | (1 << INT1);
 }
 
 static volatile uint16_t time;
 
 ISR(TIMER1_CAPT_vect)
-{   // system tick: 50 Hz, 20 ms
+{ // system tick: 50 Hz, 20 ms
     time++;
     flags.T1_ovf0++;
     flags.T1_ovf1++;
@@ -142,19 +143,19 @@ static volatile struct
     uint16_t t_start1;
     uint16_t t_end0;
     uint16_t t_end1;
-    uint8_t  finished;
-    uint8_t  finished2;
+    uint8_t finished;
+    uint8_t finished2;
 } PULSE_data;
 
 ISR(INT0_vect)
-{   // echo timing, sensor 0
+{ // echo timing, sensor 0
     if (PIND & (1 << PD2))
-    {   // rising edge - start of pulse
+    { // rising edge - start of pulse
         flags.T1_ovf0 = 0;
         PULSE_data.t_start0 = TCNT1;
     }
     else
-    {   // falling edge - end of pulse
+    { // falling edge - end of pulse
         PULSE_data.t_end0 = TCNT1;
         if (flags.T1_ovf0 == 1)
             PULSE_data.pulse0 = PWM_TOP - PULSE_data.t_start0 + PULSE_data.t_end0;
@@ -169,14 +170,14 @@ ISR(INT0_vect)
 }
 
 ISR(INT1_vect)
-{   // echo timing, sensor 1
+{ // echo timing, sensor 1
     if (PIND & (1 << PD3))
-    {   // rising edge - start of pulse
+    { // rising edge - start of pulse
         flags.T1_ovf1 = 0;
         PULSE_data.t_start1 = TCNT1;
     }
     else
-    {   // falling edge - end of pulse
+    { // falling edge - end of pulse
         PULSE_data.t_end1 = TCNT1;
         if (flags.T1_ovf1 == 1)
             PULSE_data.pulse1 = PWM_TOP - PULSE_data.t_start1 + PULSE_data.t_end1;
@@ -192,11 +193,11 @@ ISR(INT1_vect)
 
 static void pins_used_init(void)
 {
-    DDRB |= (1 << PB1);                    // servo signal
-    DDRD &= ~((1 << PD2) | (1 << PD3));    // echo inputs
-    DDRB |= (1 << PB3) | (1 << PB5);       // trig outputs
-    DDRD |= (1 << PD6) | (1 << PD5);       // fan PWM outputs
-    PORTB &= ~((1 << PB3) | (1 << PB5));   // trigs low
+    DDRB |= (1 << PB1);                  // servo signal
+    DDRD &= ~((1 << PD2) | (1 << PD3));  // echo inputs
+    DDRB |= (1 << PB3) | (1 << PB5);     // trig outputs
+    DDRD |= (1 << PD6) | (1 << PD5);     // fan PWM outputs
+    PORTB &= ~((1 << PB3) | (1 << PB5)); // trigs low
 }
 
 // ---------------- behaviour helpers ----------------
@@ -209,7 +210,8 @@ static uint8_t opening_now(float d0, float d1, uint8_t *cd_active, uint16_t cd_s
     {
         in_cd = *cd_active && (uint16_t)(time - cd_start) < COOLDOWN_TICKS;
     }
-    if (!in_cd) *cd_active = 0;
+    if (!in_cd)
+        *cd_active = 0;
 
     uint8_t valid = d0 > 10.0f && d0 < 400.0f && d1 > 10.0f && d1 < 400.0f;
     return !in_cd && valid && fabsf(d0 - d1) > 30.0f;
@@ -218,11 +220,11 @@ static uint8_t opening_now(float d0, float d1, uint8_t *cd_active, uint16_t cd_s
 // cut fans immediately, centre rudder, let the craft stop
 static void start_turn(void)
 {
-    OCR0A = 0;                             // lift off FIRST
-    OCR0B = 0;                             // thrust off
+    OCR0A = 0; // lift off FIRST
+    OCR0B = 0; // thrust off
     OCR1A = (uint16_t)SERVO_CENTER_OCR;
     uart_text(" TURN\r\n");
-    _delay_ms(1000);                       // fan spins down, skirt drags, craft stops
+    _delay_ms(1000); // fan spins down, skirt drags, craft stops
 }
 
 // one gyro read: updates turn rate (deg/s) and heading (deg)
@@ -238,35 +240,41 @@ static void gyro_update(mpu6050_sample_t *s, float bias_z, float *gz_rate, float
 // PD heading hold + wall centering + proportional push-off
 static void stabilize(float d0, float d1, float *yaw, float gz_rate)
 {
-    float steer = KP_YAW * (*yaw) + KD_YAW * gz_rate;          // PD on heading
+    float steer = KP_YAW * (*yaw) + KD_YAW * gz_rate; // PD on heading
 
     uint8_t wall0 = d0 > 2.0f && d0 < WALL_VIEW_CM;
     uint8_t wall1 = d1 > 2.0f && d1 < WALL_VIEW_CM;
-    if (wall0 && wall1)                                        // corridor: centre between walls
+    if (wall0 && wall1) // corridor: centre between walls
     {
         float w = KW_WALL * (d0 - d1);
-        if (w >  100.0f) w =  100.0f;
-        if (w < -100.0f) w = -100.0f;
+        if (w > 100.0f)
+            w = 100.0f;
+        if (w < -100.0f)
+            w = -100.0f;
         steer += w;
-        *yaw *= 0.9f;                                          // walls define "straight"
+        *yaw *= 0.9f; // walls define "straight"
     }
 
-    if (d0 > 2.0f && d0 < WALL_MIN_CM)                         // too close on sensor 0's side
+    if (d0 > 2.0f && d0 < WALL_MIN_CM) // too close on sensor 0's side
     {
-        float p = WALL_K * (WALL_MIN_CM - d0);                 // closer = stronger
-        if (p > WALL_STEER_MAX) p = WALL_STEER_MAX;
-        steer -= p;                                            // add to steering, don't replace it
+        float p = WALL_K * (WALL_MIN_CM - d0); // closer = stronger
+        if (p > WALL_STEER_MAX)
+            p = WALL_STEER_MAX;
+        steer -= p; // add to steering, don't replace it
     }
-    else if (d1 > 2.0f && d1 < WALL_MIN_CM)                    // too close on sensor 1's side
+    else if (d1 > 2.0f && d1 < WALL_MIN_CM) // too close on sensor 1's side
     {
         float p = WALL_K * (WALL_MIN_CM - d1);
-        if (p > WALL_STEER_MAX) p = WALL_STEER_MAX;
+        if (p > WALL_STEER_MAX)
+            p = WALL_STEER_MAX;
         steer += p;
     }
 
     float ocr = SERVO_CENTER_OCR + steer;
-    if (ocr < SERVO_MIN_OCR) ocr = SERVO_MIN_OCR;
-    if (ocr > SERVO_MAX_OCR) ocr = SERVO_MAX_OCR;
+    if (ocr < SERVO_MIN_OCR)
+        ocr = SERVO_MIN_OCR;
+    if (ocr > SERVO_MAX_OCR)
+        ocr = SERVO_MAX_OCR;
     OCR1A = (uint16_t)ocr;
 }
 
@@ -286,7 +294,10 @@ int main(void)
     if (!mpu6050_init())
     {
         uart_text("ERROR: MPU6050 not detected. Check SDA A4, SCL A5, power and GND.\r\n");
-        while (1) { _delay_ms(500); }
+        while (1)
+        {
+            _delay_ms(500);
+        }
     }
     uart_text("MPU6050 detected. Keep stationary during gyro calibration...\r\n");
 
@@ -297,7 +308,10 @@ int main(void)
         if (!mpu6050_read(&s))
         {
             uart_text("ERROR: I2C read failed during calibration.\r\n");
-            while (1) { _delay_ms(500); }
+            while (1)
+            {
+                _delay_ms(500);
+            }
         }
         sz += s.gz;
         _delay_ms(10);
@@ -310,7 +324,7 @@ int main(void)
     float distanceSens0 = 0.0f;
     float distanceSens1 = 0.0f;
     uint16_t cooldown_start = 0;
-    uint8_t  cooldown_active = 0;
+    uint8_t cooldown_active = 0;
 
     craft_state state = SEARCH;
 
@@ -329,8 +343,10 @@ int main(void)
             PORTB |= (1 << PB3);
             _delay_us(10);
             PORTB &= ~(1 << PB3);
-            while (!PULSE_data.finished) { }
-            distanceSens0 = PULSE_data.pulse0 * CM_PER_TICK * SENSOR_COS;
+            while (!PULSE_data.finished)
+            {
+            }
+            distanceSens0 = PULSE_data.pulse0 * CM_PER_TICK;
 
             if (opening_now(distanceSens0, distanceSens1, &cooldown_active, cooldown_start))
             {
@@ -338,7 +354,7 @@ int main(void)
                 yaw = 0.0f;
                 gz_rate = 0.0f;
                 state = ROTATE;
-                //state = PUSH;
+                // state = PUSH;
                 break;
             }
 
@@ -353,8 +369,10 @@ int main(void)
             PORTB |= (1 << PB5);
             _delay_us(10);
             PORTB &= ~(1 << PB5);
-            while (!PULSE_data.finished2) { }
-            distanceSens1 = PULSE_data.pulse1 * CM_PER_TICK * SENSOR_COS;
+            while (!PULSE_data.finished2)
+            {
+            }
+            distanceSens1 = PULSE_data.pulse1 * CM_PER_TICK;
 
             if (opening_now(distanceSens0, distanceSens1, &cooldown_active, cooldown_start))
             {
@@ -362,7 +380,7 @@ int main(void)
                 yaw = 0.0f;
                 gz_rate = 0.0f;
                 state = ROTATE;
-                //state = PUSH;
+                // state = PUSH;
                 break;
             }
 
@@ -380,7 +398,7 @@ int main(void)
             break;
 
         case ROTATE:
-            OCR1A = (distanceSens0 < distanceSens1) ? (uint16_t)SERVO_MIN_OCR: (uint16_t)SERVO_MAX_OCR;
+            OCR1A = (distanceSens0 < distanceSens1) ? (uint16_t)SERVO_MIN_OCR : (uint16_t)SERVO_MAX_OCR;
             OCR0A = LIFT_ON;
             OCR0B = ROTATE_THRUST;
 
@@ -392,18 +410,21 @@ int main(void)
                     gyro_update(&s, bias_z, &gz_rate, &yaw);
                     _delay_ms(20);
                     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { elapsed = time - t0; }
-                    if (elapsed > 250) { uart_text("ROTATE timeout\r\n"); break; }   // 5 s max
+                    if (elapsed > 250)
+                    {
+                        uart_text("ROTATE timeout\r\n");
+                        break;
+                    } // 5 s max
                 }
             }
 
-            OCR1A = (uint16_t)SERVO_CENTER_OCR;   // rudder straight
-            yaw = 0.0f;                           // new heading = straight
-            gz_rate = 0.0f;  // no stale turn rate into the stabilizer
+            OCR1A = (uint16_t)SERVO_CENTER_OCR; // rudder straight
+            yaw = 0.0f;                         // new heading = straight
+            gz_rate = 0.0f;                     // no stale turn rate into the stabilizer
             _delay_ms(200);
             state = PUSH;
             break;
 
-            
         case PUSH:
             // drive out of the corner into the opening, holding the new heading
             OCR0A = LIFT_ON;
@@ -412,19 +433,19 @@ int main(void)
             {
                 gyro_update(&s, bias_z, &gz_rate, &yaw);
                 float ocr = SERVO_CENTER_OCR + KP_YAW * yaw + KD_YAW * gz_rate;
-                if (ocr < SERVO_MIN_OCR) ocr = SERVO_MIN_OCR;
-                if (ocr > SERVO_MAX_OCR) ocr = SERVO_MAX_OCR;
+                if (ocr < SERVO_MIN_OCR)
+                    ocr = SERVO_MIN_OCR;
+                if (ocr > SERVO_MAX_OCR)
+                    ocr = SERVO_MAX_OCR;
                 OCR1A = (uint16_t)ocr;
                 _delay_ms(20);
             }
-            OCR0B = CRUISE_THRUST;  
+            OCR0B = CRUISE_THRUST;
 
             ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { cooldown_start = time; }
-            cooldown_active = 1;                  // ignore openings for a bit after the push
+            cooldown_active = 1; // ignore openings for a bit after the push
             state = SEARCH;
             break;
-            
-           
         }
     }
 }
