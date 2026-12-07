@@ -17,15 +17,15 @@
 #define CM_PER_TICK     0.0686f    // 4 us * 34300 cm/s / 2
 #define GYRO_LSB        65.5f      // 65.5 = +/-500 dps. Use 131.0 if mpu6050_init sets +/-250 dps
 
-#define COOLDOWN_TICKS  100        // x 20 ms = 2 s of ignoring openings after a turn
+#define COOLDOWN_TICKS  225       
 
 #define LIFT_ON         255
 #define CRUISE_THRUST   200
 #define ROTATE_THRUST   255
 
 #define SERVO_CENTER_OCR  416.0f   // = 2 * Servo_angle[150], your "straight"
-#define SERVO_MIN_OCR     270.0f   // = 2 * Servo_angle[0]
-#define SERVO_MAX_OCR     550.0f   // = 2 * Servo_angle[255]
+#define SERVO_MIN_OCR     200.0f   // = 2 * Servo_angle[0]
+#define SERVO_MAX_OCR     565.0f   // = 2 * Servo_angle[255]
 
 // stabilizing (PD heading hold + wall centering)
 #define KP_YAW          5.0f   // rudder per degree of heading error (strong)
@@ -37,10 +37,14 @@
 #define WALL_STEER_MAX  70.0f  // max push-off rudder
 
 #define PUSH_THRUST     255
-#define PUSH_STEPS      25     // x 20 ms = 1 s push after each turn
+#define PUSH_STEPS      100     // x 20 ms = 1 s push after each turn
+
+#define ADC_sample_max 4
 
 static uint16_t cooldown_start = 0;
 static uint8_t  cooldown_active = 0;
+static uint8_t  turned_left = 0;
+static uint8_t  turned_right = 0;
 
 
 typedef enum
@@ -130,7 +134,7 @@ static void int_init(void)
     EIMSK |= (1 << INT0) | (1 << INT1);
 }
 
-static volatile uint16_t time;
+static volatile uint16_t time, ADC_acc, ADC_sample;;
 
 ISR(TIMER1_CAPT_vect)
 {   // system tick: 50 Hz, 20 ms
@@ -138,6 +142,16 @@ ISR(TIMER1_CAPT_vect)
     flags.T1_ovf0++;
     flags.T1_ovf1++;
 }
+
+static volatile struct
+{
+    uint8_t ADC0;
+    uint8_t ADC1;
+    uint8_t ADC2;
+    uint8_t ADC3;
+    uint8_t ADC6;
+    uint8_t ADC7;
+} ADC_data;
 
 static volatile struct
 {
@@ -194,6 +208,89 @@ ISR(INT1_vect)
         PULSE_data.finished2 = 1;
     }
 }
+void adc_init(uint8_t channel, uint8_t en_IRQ)
+{
+    // ADC init
+    ADMUX = ((1 << ADLAR) | (channel & 0x0F) ); // "left-aligned" result for easy 8-bit reading.
+                                                              // AVcc as Aref |(1<<REFS0)
+                                                              // Sets ADC to the specified channel. Can be changed later.
+    ADCSRA = (1 << ADEN);
+    if (en_IRQ)
+        ADCSRA |= (1 << ADIE);                            // enable ADC Complete Interrupt. NOTE: the ISR MUST be defined!!!
+    ADCSRA |= (1 << ADPS0) | (1 << ADPS1) | (1 << ADPS2); // ADC clock prescaler
+    ADCSRA |= (1 << ADATE);                               // Continuosly running mode
+    ADCSRA |= (1 << ADSC);                                // Start ADC
+}
+
+ISR(ADC_vect)
+{ // the ADC runs on interrupt and populates ADC_data structure.
+    // You can use the ADC readings in the structure.
+    //  PORTB^=(1<<PB3); // to check ISR timing
+    if (ADC_sample == 0)
+    {                // scraping the first reading after the channel was changed
+        ADC_acc = 0; // reset the accumulator
+        ADC_sample++;
+        return;
+    }
+    if (ADC_sample <= ADC_sample_max)
+    { // averaging filter: accumulating readings
+        ADC_acc += ADCH;
+        ADC_sample++;
+        return;
+    }
+    if (ADC_sample > ADC_sample_max)
+    {
+        ADC_sample = 0;
+        ADC_acc = (ADC_acc / ADC_sample_max); // averaging filter: dividing accumulated readings by the number of readings
+        switch (ADMUX & 7)
+        { // checking, which ADC channel was read. NOTE: the ADC multiplexer register is used - no need for a variable to keep track.
+        case 0:
+        {                                  // channel 0
+            ADMUX = (ADMUX & 0xF0) | 0x01; // switching to the next channel
+            // If your next sensor uses different Aref, you can change it here.
+            //		ADMUX=...?
+            ADC_data.ADC0 = (uint8_t)(ADC_acc); // storing the filtered reading in ADC_data.
+            return;
+        }
+        case 1:
+        {
+            ADMUX = (ADMUX & 0xF0) | 0x02;
+            ADC_data.ADC1 = (uint8_t)(ADC_acc);
+            return;
+        }
+        case 2:
+        {
+            ADMUX = (ADMUX & 0xF0) | 0x03;
+            ADC_data.ADC2 = (uint8_t)(ADC_acc);
+            return;
+        }
+        case 3:
+        {
+            ADMUX = (ADMUX & 0xF0) | 0x06;
+            ADC_data.ADC3 = (uint8_t)(ADC_acc);
+            return;
+        }
+
+        case 6:
+        {
+            ADMUX = (ADMUX & 0xF0) | 0x07;
+            ADC_data.ADC6 = (uint8_t)(ADC_acc);
+            return;
+        }
+
+        case 7:
+        {
+            ADMUX = (ADMUX & 0xF0) | 0x00;
+            ADC_data.ADC7 = (uint8_t)(ADC_acc);
+            return;
+        }
+        default:
+        { // if something goes wrong - switching to Channel 0
+            ADMUX = (ADMUX & 0xF0) | 0x00;
+        }
+        }
+    }
+}
 
 static void pins_used_init(void)
 {
@@ -225,6 +322,18 @@ static uint8_t opening_now(float d0, float d1)
     if (fabsf(d0 - d1) > 30.0f) return 1;
 
     return 0;
+}
+
+// reads the front IR sensor (A6) and returns cm, kept inside its real 10-80 cm range
+static float read_ir_cm(void)
+{
+    uint8_t raw = ADC_data.ADC6;              // 0..255, filled in by the ADC interrupt
+    float v = raw * 3.09 / 256.0f;         // convert to volts
+    if (v < 0.35f) return 80.0f;              // very low voltage = nothing within 80 cm
+    float d = 29.988f * powf(v, -1.173f);     // your sensor's formula
+    if (d > 80.0f) d = 80.0f;
+    if (d < 10.0f) d = 10.0f;
+    return d;
 }
 
 // cut fans immediately, centre rudder, let the craft stop
@@ -272,6 +381,7 @@ int main(void)
     uart_init();
     timer1_init();
     timer0_init();
+    adc_init(0, 1);
     int_init();
     pins_used_init();
     sei();
@@ -315,11 +425,22 @@ int main(void)
         switch (state)
         {
         case SEARCH:
+
+            /*
+            if(read_ir_cm() < 40.0f)
+            {
+                OCR0A = 0;                             // lift off FIRST
+                OCR0B = 0;                             // thrust off
+                _delay_ms(2000);                       // fan spins down, skirt drags, craft stops
+            }
+            */
+
             PULSE_data.finished = 0;
             PULSE_data.finished2 = 0;
 
             OCR0A = LIFT_ON;
             OCR0B = CRUISE_THRUST;
+            //OCR1A = (uint16_t)SERVO_CENTER_OCR;
 
             // ---- sensor 0 ----
             PORTB |= (1 << PB3);
@@ -328,16 +449,7 @@ int main(void)
             while (!PULSE_data.finished) { }
             distanceSens0 = PULSE_data.pulse0 * CM_PER_TICK;
 
-            if (opening_now(distanceSens0, distanceSens1))
-            {
-                start_turn();
-                yaw = 0.0f;
-                gz_rate = 0.0f;
-                state = ROTATE;
-                //state = PUSH;
-                break;
-            }
-
+            
             // 2 gyro reads (~40 ms): heading update + time for echo 0 to die out
             for (uint8_t i = 0; i < 2; i++)
             {
@@ -376,14 +488,26 @@ int main(void)
             break;
 
         case ROTATE:
-            OCR1A = (distanceSens0 < distanceSens1) ? (uint16_t)SERVO_MIN_OCR: (uint16_t)SERVO_MAX_OCR;
+            
+            if(distanceSens0 < distanceSens1)
+            {
+                turned_left = 1;
+                turned_right = 0;
+                OCR1A = (uint16_t)SERVO_MIN_OCR;   // rudder left
+            }
+            else
+            {
+                turned_left = 0;
+                turned_right = 1;
+                OCR1A = (uint16_t)SERVO_MAX_OCR;   // rudder right
+            }
             OCR0A = LIFT_ON;
             OCR0B = ROTATE_THRUST;
 
             {
                 uint16_t t0, elapsed;
                 ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { t0 = time; }
-                while (fabsf(yaw) < 50.0f)
+                while (fabsf(yaw) < 60.0f)
                 {
                     gyro_update(&s, bias_z, &gz_rate, &yaw);
                     _delay_ms(20);
@@ -406,11 +530,15 @@ int main(void)
             OCR0B = PUSH_THRUST;
             for (uint8_t i = 0; i < PUSH_STEPS; i++)
             {
-                gyro_update(&s, bias_z, &gz_rate, &yaw);
-                float ocr = SERVO_CENTER_OCR + KP_YAW * yaw + KD_YAW * gz_rate;
-                if (ocr < SERVO_MIN_OCR) ocr = SERVO_MIN_OCR;
-                if (ocr > SERVO_MAX_OCR) ocr = SERVO_MAX_OCR;
-                OCR1A = (uint16_t)ocr;
+                if(turned_left)
+                {
+                    OCR1A = (uint16_t)SERVO_CENTER_OCR - 25;   // rudder left
+                }
+                else if(turned_right)
+                {
+                    OCR1A = (uint16_t)SERVO_CENTER_OCR + 25;   // rudder right
+                }
+                
                 _delay_ms(20);
             }
             OCR0B = CRUISE_THRUST;  
