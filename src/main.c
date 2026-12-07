@@ -15,7 +15,6 @@
 #define SAMPLE_PERIOD_S 0.020f
 #define PWM_TOP         5000
 #define CM_PER_TICK     0.0686f    // 4 us * 34300 cm/s / 2
-#define SENSOR_COS      1.0f       // sensors not tilted. 0.9397 for 20 deg, 0.8660 for 30 deg
 #define GYRO_LSB        65.5f      // 65.5 = +/-500 dps. Use 131.0 if mpu6050_init sets +/-250 dps
 
 #define COOLDOWN_TICKS  100        // x 20 ms = 2 s of ignoring openings after a turn
@@ -327,7 +326,7 @@ int main(void)
             _delay_us(10);
             PORTB &= ~(1 << PB3);
             while (!PULSE_data.finished) { }
-            distanceSens0 = PULSE_data.pulse0 * CM_PER_TICK * SENSOR_COS;
+            distanceSens0 = PULSE_data.pulse0 * CM_PER_TICK;
 
             if (opening_now(distanceSens0, distanceSens1))
             {
@@ -351,7 +350,7 @@ int main(void)
             _delay_us(10);
             PORTB &= ~(1 << PB5);
             while (!PULSE_data.finished2) { }
-            distanceSens1 = PULSE_data.pulse1 * CM_PER_TICK * SENSOR_COS;
+            distanceSens1 = PULSE_data.pulse1 * CM_PER_TICK;
 
             if (opening_now(distanceSens0, distanceSens1))
             {
