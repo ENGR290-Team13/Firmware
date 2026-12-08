@@ -17,27 +17,26 @@
 #define CM_PER_TICK     0.0686f    // 4 us * 34300 cm/s / 2
 #define GYRO_LSB        65.5f      // 65.5 = +/-500 dps. Use 131.0 if mpu6050_init sets +/-250 dps
 
-#define COOLDOWN_TICKS  225       
+#define COOLDOWN_TICKS  115
 
 #define LIFT_ON         255
 #define CRUISE_THRUST   200
-#define ROTATE_THRUST   255
+#define ROTATE_THRUST   200
 
 #define SERVO_CENTER_OCR  416.0f   // = 2 * Servo_angle[150], your "straight"
-#define SERVO_MIN_OCR     200.0f   // = 2 * Servo_angle[0]
-#define SERVO_MAX_OCR     565.0f   // = 2 * Servo_angle[255]
+#define SERVO_MIN_OCR     195.0f   // S= 2 * Servo_angle[0]
+#define SERVO_MAX_OCR     580.0f   // = 2 * Servo_angle[255]
 
 // stabilizing (PD heading hold + wall centering)
-#define KP_YAW          5.0f   // rudder per degree of heading error (strong)
-#define KD_YAW          0.25f  // damping: stops overshoot after a push-off
-#define KW_WALL         2.0f   // rudder per cm of left/right imbalance
-#define WALL_VIEW_CM    60.0f  // only centre when both walls are closer than this
-#define WALL_MIN_CM     15.0f  // start pushing off closer than this
-#define WALL_K          5.0f   // push-off rudder per cm inside WALL_MIN_CM
-#define WALL_STEER_MAX  70.0f  // max push-off rudder
+#define KP_YAW          2.5f   // rudder per degree of heading error (strong)
+#define KD_YAW          0.4f  // damping: stops overshoot after a push-off
+#define KW_WALL         4.0f   // rudder per cm of left/right imbalance
+#define WALL_VIEW_CM    45.0f  // only centre when both walls are closer than this
+#define WALL_MIN_CM     10.0f  // start pushing off closer than this
+#define WALL_K          6.0f   // push-off rudder per cm inside WALL_MIN_CM
 
-#define PUSH_THRUST     255
-#define PUSH_STEPS      100     // x 20 ms = 1 s push after each turn
+#define PUSH_THRUST     200
+#define PUSH_STEPS      55     // x 20 ms = 1 s push after each turn
 
 #define ADC_sample_max 4
 
@@ -316,10 +315,10 @@ static uint8_t opening_now(float d0, float d1)
         cooldown_active = 0;
     }
 
-    if (d0 < 10.0f || d0 > 400.0f) return 0;
-    if (d1 < 10.0f || d1 > 400.0f) return 0;
+    if (d0 < 5.0f || d0 > 400.0f) return 0;
+    if (d1 < 5.0f || d1 > 400.0f) return 0;
 
-    if (fabsf(d0 - d1) > 30.0f) return 1;
+    if (fabsf(d0 - d1) > 20.0f) return 1;
 
     return 0;
 }
@@ -512,7 +511,7 @@ int main(void)
                     gyro_update(&s, bias_z, &gz_rate, &yaw);
                     _delay_ms(20);
                     ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { elapsed = time - t0; }
-                    if (elapsed > 250) { uart_text("ROTATE timeout\r\n"); break; }   // 5 s max
+                    if (elapsed > 350) { uart_text("ROTATE timeout\r\n"); break; }   // 5 s max
                 }
             }
 
@@ -532,11 +531,11 @@ int main(void)
             {
                 if(turned_left)
                 {
-                    OCR1A = (uint16_t)SERVO_CENTER_OCR - 25;   // rudder left
+                    OCR1A = (uint16_t)SERVO_CENTER_OCR + 40;   // rudder left
                 }
                 else if(turned_right)
                 {
-                    OCR1A = (uint16_t)SERVO_CENTER_OCR + 25;   // rudder right
+                    OCR1A = (uint16_t)SERVO_CENTER_OCR - 10;   // rudder right
                 }
                 
                 _delay_ms(20);
@@ -545,6 +544,8 @@ int main(void)
 
             ATOMIC_BLOCK(ATOMIC_RESTORESTATE) { cooldown_start = time; }
             cooldown_active = 1;                  // ignore openings for a bit after the push
+            yaw = 0.0f;                           // new heading = straight
+            gz_rate = 0.0f;  // no stale turn rate into the stabilizer
             state = SEARCH;
             break;
             
